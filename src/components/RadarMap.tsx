@@ -1,16 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  GeoJSONSource,
-  Map as MapLibreMap,
-  MapLayerMouseEvent,
-  NavigationControl,
-  Popup,
-  setWorkerUrl,
-} from 'maplibre-gl';
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
-
-setWorkerUrl(maplibreWorkerUrl);
-import {
   AdjacentBoundariesCollection,
   AllHistoryHeatmapResponse,
   FeedMode,
@@ -34,14 +23,48 @@ import {
   resolveTrackAtIndex,
   roundCoord6,
 } from '../lib/geoUtils';
-import {
-  buildHeatmapFromTracks,
-  heatmapCellPolygonGeoJson,
-  isPointInsideBoundary,
-  latLonToHeatmapCell,
-} from '../lib/heatmap';
+import { buildHeatmapFromTracks } from '../lib/heatmap';
 import { getDemoHistoricalSlice } from '../lib/mockData';
 import { Compass, Flame, Layers, Plane, Radio, History, ToggleRight, X } from 'lucide-react';
+import { LeafletRadarCanvas } from './LeafletRadarCanvas';
+
+function escapeHtml(input: unknown): string {
+  return String(input ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildAircraftPopupHtml(props: any): string {
+  const routeBadge = props.route_text
+    ? `<div style="margin-top:4px;font-family:'JetBrains Mono',monospace;font-size:11px;color:#38bdf8;font-weight:700;">${escapeHtml(props.route_text)}</div>`
+    : '';
+  const mlatBadge =
+    Number(props.is_mlat) === 1
+      ? `<span style="margin-left:6px;padding:1px 4px;border-radius:3px;background:rgba(168,85,247,0.22);color:#d8b4fe;font-size:10px;font-weight:700;">MLAT</span>`
+      : '';
+
+  const approachBadge =
+    Number(props.visual_only) === 1
+      ? `<div style="margin-top:4px;padding:2px 6px;border-radius:3px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.45);font-size:10px;color:#fbbf24;font-weight:700;">NADERT vanuit ${escapeHtml(props.neighbor_municipality || 'buurgemeente')}${props.eta_seconds ? ` (~${escapeHtml(props.eta_seconds)}s)` : ''} · Nog niet in meting</div>`
+      : '';
+
+  return `<div style="padding:8px 10px;font-family:'Inter',sans-serif;font-variant-numeric:tabular-nums;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#fbbf24;font-size:12px;">${escapeHtml(props.callsign)}</span>
+          ${mlatBadge}
+        </div>
+        <div style="font-size:11px;color:#9bb0a4;margin-top:2px;">${escapeHtml(props.operator_text)}</div>
+        ${approachBadge}
+        <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#f5f6f4;margin-top:5px;">
+          ${escapeHtml(props.alt_text)}<br/>
+          <span style="color:#9bb0a4;">Snelheid: ${escapeHtml(props.gs_text)}</span>
+        </div>
+        ${routeBadge}
+      </div>`;
+}
 
 interface RadarMapProps {
   boundary: MunicipalityBoundaryFeature;
@@ -69,65 +92,6 @@ interface LiveVisualTrackState {
   prevRenderLat: number;
   prevRenderLon: number;
   prevRenderTrackDeg: number;
-}
-
-function createPlaneSdfCanvas(): HTMLCanvasElement {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  // Crisp upward-pointing airliner silhouette (north = 0 deg)
-  ctx.moveTo(32, 4);
-  ctx.lineTo(36, 18);
-  ctx.lineTo(58, 34);
-  ctx.lineTo(58, 40);
-  ctx.lineTo(36, 32);
-  ctx.lineTo(36, 48);
-  ctx.lineTo(46, 56);
-  ctx.lineTo(46, 60);
-  ctx.lineTo(32, 56);
-  ctx.lineTo(18, 60);
-  ctx.lineTo(18, 56);
-  ctx.lineTo(28, 48);
-  ctx.lineTo(28, 32);
-  ctx.lineTo(6, 40);
-  ctx.lineTo(6, 34);
-  ctx.lineTo(28, 18);
-  ctx.closePath();
-  ctx.fill();
-  return canvas;
-}
-
-function createHeliSdfCanvas(): HTMLCanvasElement {
-  const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, size, size);
-  ctx.fillStyle = '#ffffff';
-
-  // Fuselage + tail boom
-  ctx.beginPath();
-  ctx.ellipse(32, 28, 8, 14, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillRect(29, 38, 6, 20);
-  ctx.fillRect(23, 54, 18, 4);
-
-  // Main rotor X-blades
-  ctx.save();
-  ctx.translate(32, 26);
-  ctx.rotate(Math.PI / 4);
-  ctx.fillRect(-26, -2.5, 52, 5);
-  ctx.fillRect(-2.5, -26, 5, 52);
-  ctx.restore();
-
-  return canvas;
 }
 
 function computeBoundaryBounds(feature: MunicipalityBoundaryFeature): [[number, number], [number, number]] {
@@ -176,12 +140,7 @@ export const RadarMap: React.FC<RadarMapProps> = ({
   onSwitchToPreview,
   onSwitchToHistory,
 }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<MapLibreMap | null>(null);
-  const popupRef = useRef<Popup | null>(null);
-  const heatmapPopupRef = useRef<Popup | null>(null);
-  const hoveredPassageIdRef = useRef<string | null>(null);
-  const [mapReady, setMapReady] = useState(false);
+  const [recenterNonce, setRecenterNonce] = useState(0);
   const [showTracks, setShowTracks] = useState(true);
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [emptyCardDismissed, setEmptyCardDismissed] = useState(false);
@@ -193,8 +152,8 @@ export const RadarMap: React.FC<RadarMapProps> = ({
     nearbyMaxCount: number;
   } | null>(null);
   const [basemap, setBasemap] = useState<'dark' | 'pdok' | 'satellite'>('dark');
-  const onSelectRef = useRef(onSelectPassage);
-  onSelectRef.current = onSelectPassage;
+
+  const boundaryBounds = useMemo(() => computeBoundaryBounds(boundary), [boundary]);
 
   const heatmapCellLookup = useMemo(() => {
     const map = new Map<string, number>();
@@ -205,40 +164,15 @@ export const RadarMap: React.FC<RadarMapProps> = ({
     return map;
   }, [heatmapData]);
 
-  const heatmapStateRef = useRef<{
-    showHeatmap: boolean;
-    heatmapData: AllHistoryHeatmapResponse | null;
-    cellLookup: Map<string, number>;
-    boundary: MunicipalityBoundaryFeature;
-    lastHoverKey: string | null;
-  }>({
-    showHeatmap,
-    heatmapData,
-    cellLookup: heatmapCellLookup,
-    boundary,
-    lastHoverKey: null,
-  });
-  heatmapStateRef.current.showHeatmap = showHeatmap;
-  heatmapStateRef.current.heatmapData = heatmapData;
-  heatmapStateRef.current.cellLookup = heatmapCellLookup;
-  heatmapStateRef.current.boundary = boundary;
-
   // Factual speed-driven smooth state per ICAO24 (persists seamlessly across neighbor -> GM1708 boundary)
   const smoothStateRef = useRef<Map<string, LiveVisualTrackState>>(new Map());
-  const liveInputsRef = useRef({
-    passages,
-    approachingPassages,
-    selectedPassageId,
-    showTracks,
-    clockOffsetMs,
-  });
-  liveInputsRef.current = {
-    passages,
-    approachingPassages,
-    selectedPassageId,
-    showTracks,
-    clockOffsetMs,
-  };
+
+  // Wis live smooth-state zodra gebruiker naar historie schakelt
+  useEffect(() => {
+    if (mode === 'history') {
+      smoothStateRef.current.clear();
+    }
+  }, [mode]);
 
   // Helper om GeoJSON collecties te bouwen (in live modus met feitelijke snelheidsprojectie + zachte blending)
   const buildGeoJsonSnapshot = useMemo(
@@ -492,710 +426,10 @@ export const RadarMap: React.FC<RadarMapProps> = ({
     return historySnapshot?.aircraftGeoJson.features.length ?? 0;
   }, [mode, passages, approachingPassages, historySnapshot]);
 
-  // Initialise MapLibre GL JS (zonder react-map-gl!)
-  useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
-
-    const bounds = computeBoundaryBounds(boundary);
-
-    const map = new MapLibreMap({
-      container: containerRef.current,
-      style: 'https://tiles.openfreemap.org/styles/dark',
-      center: [boundary.properties.centroid_lon, boundary.properties.centroid_lat],
-      zoom: 10.6,
-      attributionControl: false,
-      fadeDuration: 0,
-    });
-
-    map.addControl(new NavigationControl({ showCompass: true }), 'bottom-right');
-
-    const popup = new Popup({
-      closeButton: false,
-      closeOnClick: false,
-      offset: 16,
-      maxWidth: '280px',
-      className: 'pointer-events-none',
-    });
-    popupRef.current = popup;
-
-    const heatmapPopup = new Popup({
-      closeButton: false,
-      closeOnClick: false,
-      offset: 14,
-      maxWidth: '260px',
-      className: 'pointer-events-none',
-    });
-    heatmapPopupRef.current = heatmapPopup;
-
-    map.on('load', () => {
-      // Extra API-key-vrije kaartlagen (PDOK Kadaster Grijs & Esri Satelliet)
-      map.addSource('pdok-grijs', {
-        type: 'raster',
-        tiles: [
-          'https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/grijs/EPSG:3857/{z}/{x}/{y}.png',
-        ],
-        tileSize: 256,
-        maxzoom: 19,
-      });
-      map.addLayer({
-        id: 'pdok-grijs-layer',
-        type: 'raster',
-        source: 'pdok-grijs',
-        layout: { visibility: 'none' },
-        paint: {
-          'raster-brightness-max': 0.52,
-          'raster-contrast': 0.2,
-          'raster-saturation': -0.5,
-        },
-      });
-
-      map.addSource('esri-satelliet', {
-        type: 'raster',
-        tiles: [
-          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-        ],
-        tileSize: 256,
-        maxzoom: 18,
-      });
-      map.addLayer({
-        id: 'esri-satelliet-layer',
-        type: 'raster',
-        source: 'esri-satelliet',
-        layout: { visibility: 'none' },
-      });
-      // Registreer SDF iconen voor vliegtuig & helikopter
-      const planeCanvas = createPlaneSdfCanvas();
-      const heliCanvas = createHeliSdfCanvas();
-      const planeCtx = planeCanvas.getContext('2d')!;
-      const heliCtx = heliCanvas.getContext('2d')!;
-
-      if (!map.hasImage('icon-plane')) {
-        map.addImage(
-          'icon-plane',
-          planeCtx.getImageData(0, 0, planeCanvas.width, planeCanvas.height),
-          { sdf: true }
-        );
-      }
-      if (!map.hasImage('icon-heli')) {
-        map.addImage(
-          'icon-heli',
-          heliCtx.getImageData(0, 0, heliCanvas.width, heliCanvas.height),
-          { sdf: true }
-        );
-      }
-
-      // 0. Direct aangrenzende gemeenten (7 buurgemeenten rond GM1708 voor visuele vooraankondiging)
-      map.addSource('adjacent-boundaries', {
-        type: 'geojson',
-        data:
-          adjacentBoundaries ||
-          ({ type: 'FeatureCollection', features: [] } as any),
-      });
-
-      map.addLayer({
-        id: 'adjacent-boundaries-fill',
-        type: 'fill',
-        source: 'adjacent-boundaries',
-        paint: {
-          'fill-color': '#38bdf8',
-          'fill-opacity': 0.015,
-        },
-      });
-
-      map.addLayer({
-        id: 'adjacent-boundaries-outline',
-        type: 'line',
-        source: 'adjacent-boundaries',
-        paint: {
-          'line-color': '#38bdf8',
-          'line-width': 1.2,
-          'line-opacity': 0.28,
-          'line-dasharray': [4, 4],
-        },
-      });
-
-      // 1. Gemeentegrens GM1708
-      map.addSource('steenwijkerland-boundary', {
-        type: 'geojson',
-        data: boundary as any,
-      });
-
-      map.addLayer({
-        id: 'boundary-fill',
-        type: 'fill',
-        source: 'steenwijkerland-boundary',
-        paint: {
-          'fill-color': '#0ea5e9',
-          'fill-opacity': 0.06,
-        },
-      });
-
-      // 1b. Heatmap vliegsporen over volledige historie (standaard uitgeschakeld)
-      map.addSource('history-heatmap-source', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-
-      map.addLayer({
-        id: 'history-heatmap-layer',
-        type: 'heatmap',
-        source: 'history-heatmap-source',
-        layout: {
-          visibility: 'none',
-        },
-        paint: {
-          'heatmap-weight': ['coalesce', ['get', 'weight'], 0.25],
-          'heatmap-intensity': [
-            'interpolate',
-            ['linear'],
-            ['zoom'],
-            8,
-            0.7,
-            10.6,
-            1.1,
-            13,
-            1.5,
-          ],
-          'heatmap-radius': [
-            'interpolate',
-            ['linear'],
-            ['zoom'],
-            8,
-            8,
-            10.6,
-            19,
-            12,
-            28,
-            14,
-            52,
-          ],
-          'heatmap-opacity': 0.82,
-          'heatmap-color': [
-            'interpolate',
-            ['linear'],
-            ['heatmap-density'],
-            0,
-            'rgba(6, 14, 10, 0)',
-            0.12,
-            'rgba(56, 189, 248, 0.36)',
-            0.34,
-            'rgba(16, 185, 129, 0.65)',
-            0.6,
-            'rgba(245, 158, 11, 0.84)',
-            0.84,
-            'rgba(249, 115, 22, 0.94)',
-            1,
-            'rgba(239, 68, 68, 0.98)',
-          ],
-        },
-      });
-
-      map.addSource('heatmap-hover-cell-source', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-      });
-
-      map.addLayer({
-        id: 'heatmap-hover-cell-fill',
-        type: 'fill',
-        source: 'heatmap-hover-cell-source',
-        layout: { visibility: 'none' },
-        paint: {
-          'fill-color': '#fbbf24',
-          'fill-opacity': 0.14,
-        },
-      });
-
-      map.addLayer({
-        id: 'heatmap-hover-cell-outline',
-        type: 'line',
-        source: 'heatmap-hover-cell-source',
-        layout: { visibility: 'none' },
-        paint: {
-          'line-color': '#fbbf24',
-          'line-width': 1.6,
-          'line-opacity': 0.9,
-        },
-      });
-
-      map.addLayer({
-        id: 'boundary-outline',
-        type: 'line',
-        source: 'steenwijkerland-boundary',
-        paint: {
-          'line-color': '#38bdf8',
-          'line-width': 2.5,
-          'line-opacity': 0.9,
-        },
-      });
-
-      // 2. Vliegsporen GM1708 (met maxzoom: 12 ter bescherming van MapLibre tiling performance)
-      map.addSource('tracks-source', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-        maxzoom: 12,
-      });
-
-      map.addLayer({
-        id: 'tracks-layer',
-        type: 'line',
-        source: 'tracks-source',
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-width': ['case', ['==', ['get', 'selected'], 1], 4.2, 2.4],
-          'line-opacity': ['case', ['==', ['get', 'selected'], 1], 0.95, 0.72],
-          'line-color': [
-            'case',
-            ['==', ['coalesce', ['get', 'alt_m'], -1], -1],
-            '#94a3b8',
-            [
-              'interpolate',
-              ['linear'],
-              ['coalesce', ['get', 'alt_m'], 0],
-              0,
-              '#f59e0b',
-              1000,
-              '#10b981',
-              5000,
-              '#38bdf8',
-              10500,
-              '#818cf8',
-            ],
-          ],
-        },
-      });
-
-      // 2b. Visuele aanvluchtsporen in aangrenzende gemeenten (gestippeld, puur visueel)
-      map.addSource('approaching-tracks-source', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-        maxzoom: 12,
-      });
-
-      map.addLayer({
-        id: 'approaching-tracks-layer',
-        type: 'line',
-        source: 'approaching-tracks-source',
-        layout: {
-          'line-cap': 'round',
-          'line-join': 'round',
-        },
-        paint: {
-          'line-width': ['case', ['==', ['get', 'selected'], 1], 3.2, 2.0],
-          'line-opacity': 0.65,
-          'line-dasharray': [2, 2],
-          'line-color': [
-            'case',
-            ['==', ['coalesce', ['get', 'alt_m'], -1], -1],
-            '#94a3b8',
-            [
-              'interpolate',
-              ['linear'],
-              ['coalesce', ['get', 'alt_m'], 0],
-              0,
-              '#f59e0b',
-              1000,
-              '#10b981',
-              5000,
-              '#38bdf8',
-              10500,
-              '#818cf8',
-            ],
-          ],
-        },
-      });
-
-      // 3. Vliegtuigen & Helikopters: stabiele feature IDs + gescheiden hit-, icoon- en labellaag (geen collision-knipperen)
-      map.addSource('aircraft-source', {
-        type: 'geojson',
-        data: { type: 'FeatureCollection', features: [] },
-        promoteId: 'passage_id',
-      });
-
-      map.addLayer({
-        id: 'aircraft-hit-layer',
-        type: 'circle',
-        source: 'aircraft-source',
-        paint: {
-          'circle-radius': ['case', ['==', ['get', 'selected'], 1], 24, 20],
-          'circle-color': '#000000',
-          'circle-opacity': 0.001,
-          'circle-stroke-width': 0,
-        },
-      });
-
-      map.addLayer({
-        id: 'aircraft-halo',
-        type: 'circle',
-        source: 'aircraft-source',
-        filter: ['==', ['get', 'selected'], 1],
-        paint: {
-          'circle-radius': 20,
-          'circle-color': 'rgba(245, 158, 11, 0.16)',
-          'circle-stroke-width': 1.5,
-          'circle-stroke-color': '#fbbf24',
-        },
-      });
-
-      map.addLayer({
-        id: 'aircraft-label-layer',
-        type: 'symbol',
-        source: 'aircraft-source',
-        layout: {
-          'text-field': ['get', 'label'],
-          'text-font': ['Noto Sans Regular'],
-          'text-size': 11,
-          'text-offset': [0, 1.5],
-          'text-anchor': 'top',
-          'text-allow-overlap': true,
-          'text-ignore-placement': true,
-          'text-optional': true,
-        },
-        paint: {
-          'text-color': '#f5f6f4',
-          'text-halo-color': '#060e0a',
-          'text-halo-width': 1.6,
-        },
-      });
-
-      map.addLayer({
-        id: 'aircraft-icon-layer',
-        type: 'symbol',
-        source: 'aircraft-source',
-        layout: {
-          'icon-image': ['get', 'icon_name'],
-          'icon-size': ['case', ['==', ['get', 'selected'], 1], 0.56, 0.44],
-          'icon-rotate': ['get', 'resolved_track'],
-          'icon-rotation-alignment': 'map',
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-        },
-        paint: {
-          'icon-color': ['get', 'icon_color'],
-          'icon-halo-color': '#060e0a',
-          'icon-halo-width': 1.5,
-        },
-      });
-
-      map.fitBounds(bounds, { padding: 48, maxZoom: 12, duration: 0 });
-
-      const buildAircraftPopupHtml = (props: any) => {
-        const routeBadge = props.route_text
-          ? `<div style="margin-top:4px;font-family:'JetBrains Mono',monospace;font-size:11px;color:#38bdf8;font-weight:700;">${props.route_text}</div>`
-          : '';
-        const mlatBadge =
-          Number(props.is_mlat) === 1
-            ? `<span style="margin-left:6px;padding:1px 4px;border-radius:3px;background:rgba(168,85,247,0.22);color:#d8b4fe;font-size:10px;font-weight:700;">MLAT</span>`
-            : '';
-
-        const approachBadge =
-          Number(props.visual_only) === 1
-            ? `<div style="margin-top:4px;padding:2px 6px;border-radius:3px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.45);font-size:10px;color:#fbbf24;font-weight:700;">NADERT vanuit ${props.neighbor_municipality || 'buurgemeente'}${props.eta_seconds ? ` (~${props.eta_seconds}s)` : ''} · Nog niet in meting</div>`
-            : '';
-
-        return `<div style="padding:8px 10px;font-family:'Inter',sans-serif;font-variant-numeric:tabular-nums;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <span style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#fbbf24;font-size:12px;">${props.callsign}</span>
-                ${mlatBadge}
-              </div>
-              <div style="font-size:11px;color:#9bb0a4;margin-top:2px;">${props.operator_text}</div>
-              ${approachBadge}
-              <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#f5f6f4;margin-top:5px;">
-                ${props.alt_text}<br/>
-                <span style="color:#9bb0a4;">Snelheid: ${props.gs_text}</span>
-              </div>
-              ${routeBadge}
-            </div>`;
-      };
-
-      const handleAircraftHover = (e: MapLayerMouseEvent) => {
-        map.getCanvas().style.cursor = 'pointer';
-        heatmapPopup.remove();
-        const hoverCellSrc = map.getSource('heatmap-hover-cell-source') as
-          | GeoJSONSource
-          | undefined;
-        if (hoverCellSrc) {
-          hoverCellSrc.setData({ type: 'FeatureCollection', features: [] } as any);
-        }
-        const feature = e.features?.[0];
-        if (!feature) return;
-        const props: any = feature.properties || {};
-        const pid = props.passage_id ? String(props.passage_id) : null;
-        hoveredPassageIdRef.current = pid;
-        const coords = (feature.geometry as any).coordinates.slice();
-
-        popup
-          .setLngLat(coords)
-          .setHTML(buildAircraftPopupHtml(props))
-          .addTo(map);
-      };
-
-      map.on('mouseenter', 'aircraft-hit-layer', handleAircraftHover);
-      map.on('mousemove', 'aircraft-hit-layer', (e: MapLayerMouseEvent) => {
-        const feature = e.features?.[0];
-        if (!feature) return;
-        const pid = feature.properties?.passage_id ? String(feature.properties.passage_id) : null;
-        if (pid !== hoveredPassageIdRef.current || !popup.isOpen()) {
-          handleAircraftHover(e);
-        }
-      });
-
-      map.on('mouseleave', 'aircraft-hit-layer', () => {
-        map.getCanvas().style.cursor = '';
-        hoveredPassageIdRef.current = null;
-        popup.remove();
-      });
-
-      map.on('mousemove', (e) => {
-        const hs = heatmapStateRef.current;
-        if (!hs.showHeatmap || !hs.heatmapData || hoveredPassageIdRef.current) {
-          heatmapPopup.remove();
-          if (hs.lastHoverKey !== null) {
-            hs.lastHoverKey = null;
-            setHoveredHeatInfo(null);
-            const hoverCellSrc = map.getSource('heatmap-hover-cell-source') as
-              | GeoJSONSource
-              | undefined;
-            if (hoverCellSrc) {
-              hoverCellSrc.setData({ type: 'FeatureCollection', features: [] } as any);
-            }
-          }
-          return;
-        }
-
-        const { r, c, key } = latLonToHeatmapCell(e.lngLat.lat, e.lngLat.lng);
-        const count = hs.cellLookup.get(key) ?? 0;
-
-        let nearbyMaxCount = 0;
-        if (count === 0) {
-          for (let dr = -1; dr <= 1; dr++) {
-            for (let dc = -1; dc <= 1; dc++) {
-              if (dr === 0 && dc === 0) continue;
-              const nCnt = hs.cellLookup.get(`${r + dr}:${c + dc}`) ?? 0;
-              if (nCnt > nearbyMaxCount) nearbyMaxCount = nCnt;
-            }
-          }
-        }
-
-        const inGm1708 = isPointInsideBoundary(e.lngLat.lng, e.lngLat.lat, hs.boundary);
-        if (count === 0 && nearbyMaxCount === 0 && !inGm1708) {
-          heatmapPopup.remove();
-          if (hs.lastHoverKey !== null) {
-            hs.lastHoverKey = null;
-            setHoveredHeatInfo(null);
-            const hoverCellSrc = map.getSource('heatmap-hover-cell-source') as
-              | GeoJSONSource
-              | undefined;
-            if (hoverCellSrc) {
-              hoverCellSrc.setData({ type: 'FeatureCollection', features: [] } as any);
-            }
-          }
-          return;
-        }
-
-        const total = hs.heatmapData.totalPassages;
-        const pct = total > 0 ? ((count / total) * 100).toFixed(1) : '0.0';
-        const movementLabel = count === 1 ? 'vliegbeweging' : 'vliegbewegingen';
-        const countColor = count > 0 ? '#fbbf24' : '#9bb0a4';
-        const nearbyNote =
-          count === 0 && nearbyMaxCount > 0
-            ? `<div style="font-size:10px;color:#38bdf8;margin-top:2px;">Direct naastgelegen vak: max ${nearbyMaxCount.toLocaleString('nl-NL')}×</div>`
-            : '';
-
-        heatmapPopup
-          .setLngLat(e.lngLat)
-          .setHTML(
-            `<div style="padding:7px 10px;font-family:'Inter',sans-serif;font-variant-numeric:tabular-nums;">
-              <div style="font-family:'JetBrains Mono',monospace;font-weight:700;font-size:12px;color:${countColor};">
-                ${count.toLocaleString('nl-NL')} ${movementLabel}
-              </div>
-              <div style="font-size:11px;color:#f5f6f4;margin-top:2px;">
-                ${pct}% van ${total.toLocaleString('nl-NL')} vluchten (volledige historie)
-              </div>
-              ${nearbyNote}
-              <div style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#9bb0a4;margin-top:3px;">
-                Plek (~400 × 400 m) · GM1708
-              </div>
-            </div>`
-          )
-          .addTo(map);
-
-        if (hs.lastHoverKey !== key) {
-          hs.lastHoverKey = key;
-          setHoveredHeatInfo({ key, count, nearbyMaxCount });
-          const hoverCellSrc = map.getSource('heatmap-hover-cell-source') as
-            | GeoJSONSource
-            | undefined;
-          if (hoverCellSrc) {
-            hoverCellSrc.setData(heatmapCellPolygonGeoJson(r, c) as any);
-          }
-        }
-      });
-
-      map.on('mouseout', () => {
-        heatmapPopup.remove();
-        heatmapStateRef.current.lastHoverKey = null;
-        setHoveredHeatInfo(null);
-        const hoverCellSrc = map.getSource('heatmap-hover-cell-source') as
-          | GeoJSONSource
-          | undefined;
-        if (hoverCellSrc) {
-          hoverCellSrc.setData({ type: 'FeatureCollection', features: [] } as any);
-        }
-      });
-
-      map.on('click', (e: MapLayerMouseEvent) => {
-        const aircraftHits = map.queryRenderedFeatures(e.point, {
-          layers: ['aircraft-hit-layer', 'aircraft-icon-layer', 'aircraft-label-layer'],
-        });
-        const acPid = aircraftHits[0]?.properties?.passage_id;
-        if (acPid) {
-          onSelectRef.current(String(acPid));
-          return;
-        }
-        const trackHits = map.queryRenderedFeatures(e.point, {
-          layers: ['tracks-layer'],
-        });
-        const trPid = trackHits[0]?.properties?.passage_id;
-        if (trPid) {
-          onSelectRef.current(String(trPid));
-        }
-      });
-
-      setMapReady(true);
-    });
-
-    mapRef.current = map;
-
-    return () => {
-      popup.remove();
-      heatmapPopup.remove();
-      map.remove();
-      mapRef.current = null;
-      setMapReady(false);
-    };
-  }, []);
-
-  // Update gemeentegrenzen (GM1708 + 7 buurgemeenten) zodra geladen
-  useEffect(() => {
-    if (!mapReady || !mapRef.current) return;
-    const src = mapRef.current.getSource('steenwijkerland-boundary') as GeoJSONSource | undefined;
-    if (src) {
-      src.setData(boundary as any);
-    }
-    const adjSrc = mapRef.current.getSource('adjacent-boundaries') as GeoJSONSource | undefined;
-    if (adjSrc && adjacentBoundaries) {
-      adjSrc.setData(adjacentBoundaries as any);
-    }
-  }, [boundary, adjacentBoundaries, mapReady]);
-
-  // Wis naderende buurgemeente-sporen eenmalig bij wisselen naar historie-modus
-  useEffect(() => {
-    if (!mapReady || !mapRef.current || mode !== 'history') return;
-    smoothStateRef.current.clear();
-    const appTrackSrc = mapRef.current.getSource('approaching-tracks-source') as
-      | GeoJSONSource
-      | undefined;
-    if (appTrackSrc) {
-      appTrackSrc.setData({ type: 'FeatureCollection', features: [] } as any);
-    }
-  }, [mode, mapReady]);
-
-  // Direct muteren van MapLibre GeoJSON bronnen in History-modus (tijdbalk-gestuurd)
-  useEffect(() => {
-    if (!mapReady || !mapRef.current || mode !== 'history' || !historySnapshot) return;
-
-    const trackSrc = mapRef.current.getSource('tracks-source') as GeoJSONSource | undefined;
-    const acSrc = mapRef.current.getSource('aircraft-source') as GeoJSONSource | undefined;
-
-    if (trackSrc) trackSrc.setData(historySnapshot.tracksGeoJson as any);
-    if (acSrc) acSrc.setData(historySnapshot.aircraftGeoJson as any);
-
-    const hoveredId = hoveredPassageIdRef.current;
-    if (hoveredId && popupRef.current?.isOpen()) {
-      const feat = historySnapshot.aircraftGeoJson.features.find(
-        (f: any) => f.properties?.passage_id === hoveredId
-      );
-      if (feat) {
-        popupRef.current.setLngLat((feat.geometry as any).coordinates);
-      } else {
-        hoveredPassageIdRef.current = null;
-        popupRef.current.remove();
-      }
-    }
-  }, [mode, historySnapshot, mapReady]);
-
-  // Vloeiende ~30 fps Live snelheids-gebaseerde animatieloop (geen React re-renders per frame!)
-  useEffect(() => {
-    if (!mapReady || !mapRef.current || mode !== 'live') return;
-
-    let rafId = 0;
-    let prevRafTs = 0;
-    let lastCommitTs = 0;
-
-    const tick = (rafTs: number) => {
-      const m = mapRef.current;
-      if (!m) return;
-
-      if (lastCommitTs !== 0 && rafTs - lastCommitTs < 32) {
-        rafId = requestAnimationFrame(tick);
-        return;
-      }
-
-      const dtFrameSec = prevRafTs > 0 ? Math.min(0.15, (rafTs - prevRafTs) / 1000) : 0;
-      prevRafTs = rafTs;
-      lastCommitTs = rafTs;
-
-      const inputs = liveInputsRef.current;
-      const nowSyncedMs = Date.now() + inputs.clockOffsetMs;
-      const snapshot = buildGeoJsonSnapshot(
-        'live',
-        nowSyncedMs,
-        dtFrameSec,
-        inputs.passages,
-        inputs.approachingPassages,
-        inputs.selectedPassageId,
-        inputs.showTracks,
-        nowSyncedMs
-      );
-
-      const trackSrc = m.getSource('tracks-source') as GeoJSONSource | undefined;
-      const appTrackSrc = m.getSource('approaching-tracks-source') as
-        | GeoJSONSource
-        | undefined;
-      const acSrc = m.getSource('aircraft-source') as GeoJSONSource | undefined;
-
-      if (trackSrc) trackSrc.setData(snapshot.tracksGeoJson as any);
-      if (appTrackSrc) appTrackSrc.setData(snapshot.approachingTracksGeoJson as any);
-      if (acSrc) acSrc.setData(snapshot.aircraftGeoJson as any);
-
-      // Laat actieve hover-popup meeschuiven met het vliegtuig
-      const hoveredId = hoveredPassageIdRef.current;
-      if (hoveredId && popupRef.current?.isOpen()) {
-        const feat = snapshot.aircraftGeoJson.features.find(
-          (f: any) => f.properties?.passage_id === hoveredId
-        );
-        if (feat) {
-          popupRef.current.setLngLat((feat.geometry as any).coordinates);
-        }
-      }
-
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [mapReady, mode, buildGeoJsonSnapshot]);
-
   // Laad volledige-historie heatmap data wanneer de kaartlaag geactiveerd wordt
   useEffect(() => {
     if (!showHeatmap) {
-      heatmapPopupRef.current?.remove();
       setHoveredHeatInfo(null);
-      heatmapStateRef.current.lastHoverKey = null;
       return;
     }
 
@@ -1250,83 +484,37 @@ export const RadarMap: React.FC<RadarMapProps> = ({
     };
   }, [showHeatmap, feedMode, historyVersion]);
 
-  // Synchroniseer heatmap GeoJSON + laagzichtbaarheid in MapLibre
-  useEffect(() => {
-    if (!mapReady || !mapRef.current) return;
-    const m = mapRef.current;
-
-    const vis = showHeatmap ? 'visible' : 'none';
-    for (const lid of [
-      'history-heatmap-layer',
-      'heatmap-hover-cell-fill',
-      'heatmap-hover-cell-outline',
-    ]) {
-      if (m.getLayer(lid)) {
-        m.setLayoutProperty(lid, 'visibility', vis);
-      }
-    }
-
-    const src = m.getSource('history-heatmap-source') as GeoJSONSource | undefined;
-    if (src) {
-      if (showHeatmap && heatmapData) {
-        const maxC = Math.max(1, heatmapData.maxCount);
-        src.setData({
-          type: 'FeatureCollection',
-          features: heatmapData.cells.map((cell) => ({
-            type: 'Feature',
-            properties: {
-              count: cell.count,
-              weight: maxC === 1 ? 1 : 0.14 + 0.86 * (cell.count / maxC),
-            },
-            geometry: {
-              type: 'Point',
-              coordinates: [cell.lon, cell.lat],
-            },
-          })),
-        } as any);
-      } else if (!showHeatmap) {
-        src.setData({ type: 'FeatureCollection', features: [] } as any);
-        const hoverSrc = m.getSource('heatmap-hover-cell-source') as GeoJSONSource | undefined;
-        if (hoverSrc) {
-          hoverSrc.setData({ type: 'FeatureCollection', features: [] } as any);
-        }
-      }
-    }
-  }, [showHeatmap, heatmapData, mapReady]);
-
-  // Schakel achtergrondkaart zonder API key (OpenFreeMap Donker / PDOK Kadaster / Esri Satelliet)
-  useEffect(() => {
-    if (!mapReady || !mapRef.current) return;
-    const m = mapRef.current;
-    if (m.getLayer('pdok-grijs-layer')) {
-      m.setLayoutProperty(
-        'pdok-grijs-layer',
-        'visibility',
-        basemap === 'pdok' ? 'visible' : 'none'
-      );
-    }
-    if (m.getLayer('esri-satelliet-layer')) {
-      m.setLayoutProperty(
-        'esri-satelliet-layer',
-        'visibility',
-        basemap === 'satellite' ? 'visible' : 'none'
-      );
-    }
-  }, [basemap, mapReady]);
-
   useEffect(() => {
     setEmptyCardDismissed(false);
   }, [mode]);
 
   const handleRecenter = () => {
-    if (!mapRef.current) return;
-    const bounds = computeBoundaryBounds(boundary);
-    mapRef.current.fitBounds(bounds, { padding: 48, maxZoom: 12, duration: 500 });
+    setRecenterNonce((n) => n + 1);
   };
 
   return (
     <div className="relative w-full h-full bg-[var(--bg-main)] overflow-hidden">
-      <div ref={containerRef} className="w-full h-full" />
+      <LeafletRadarCanvas
+        boundary={boundary}
+        adjacentBoundaries={adjacentBoundaries}
+        bounds={boundaryBounds}
+        mode={mode}
+        basemap={basemap}
+        showTracks={showTracks}
+        showHeatmap={showHeatmap}
+        heatmapData={heatmapData}
+        heatmapCellLookup={heatmapCellLookup}
+        historySnapshot={historySnapshot}
+        passages={passages}
+        approachingPassages={approachingPassages}
+        selectedPassageId={selectedPassageId}
+        clockOffsetMs={clockOffsetMs}
+        recenterNonce={recenterNonce}
+        buildGeoJsonSnapshot={buildGeoJsonSnapshot}
+        buildAircraftPopupHtml={buildAircraftPopupHtml}
+        onSelectPassage={onSelectPassage}
+        onHoveredHeatInfo={setHoveredHeatInfo}
+      />
 
       {/* Kaartacties rechtsboven */}
       <div className="absolute top-3 right-3 z-20 flex flex-col items-end gap-1.5">
@@ -1465,7 +653,7 @@ export const RadarMap: React.FC<RadarMapProps> = ({
       </div>
 
       {/* Linksboven op de kaart: snelle 'Terug naar Live' knop (alleen in historie-modus) + weggeklikte statuspil */}
-      {( (mode === 'history' && onSwitchToLive) || (visibleCount === 0 && emptyCardDismissed) ) && (
+      {((mode === 'history' && onSwitchToLive) || (visibleCount === 0 && emptyCardDismissed)) && (
         <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[calc(100%-150px)]">
           {mode === 'history' && onSwitchToLive && (
             <button

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import 'maplibre-gl/dist/maplibre-gl.css';
+import 'leaflet/dist/leaflet.css';
 import App from './App.tsx';
 import './index.css';
 

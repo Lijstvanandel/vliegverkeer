@@ -50,15 +50,28 @@
   }
 }
 
-/* Custom MapLibre GL JS Styling — Steenwijkerland Forensic Dark */
-.maplibregl-map {
+/* Custom Leaflet Styling — Steenwijkerland Forensic Dark */
+.leaflet-container {
   width: 100%;
   height: 100%;
-  background-color: var(--bg-main);
+  background-color: var(--bg-main) !important;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
-.maplibregl-popup-content {
+.radar-leaflet-aircraft-icon {
+  background: transparent !important;
+  border: none !important;
+}
+
+.radar-dark-tiles {
+  filter: invert(0.94) hue-rotate(155deg) brightness(0.76) contrast(1.12) saturate(0.45);
+}
+
+.radar-pdok-dark-tiles {
+  filter: brightness(0.62) contrast(1.14) saturate(0.55);
+}
+
+.radar-leaflet-tooltip.leaflet-tooltip {
   background: var(--bg-elevated) !important;
   color: var(--text-main) !important;
   border: 1px solid var(--border-subtle) !important;
@@ -69,35 +82,30 @@
   font-variant-numeric: tabular-nums;
 }
 
-.maplibregl-popup-tip {
+.radar-leaflet-tooltip.leaflet-tooltip-top::before {
   border-top-color: var(--bg-elevated) !important;
-  border-bottom-color: var(--bg-elevated) !important;
-  border-left-color: var(--bg-elevated) !important;
-  border-right-color: var(--bg-elevated) !important;
 }
 
-.maplibregl-ctrl-group {
-  background: var(--bg-card) !important;
+.leaflet-control-zoom.leaflet-bar {
   border: 1px solid var(--border-subtle) !important;
   border-radius: 4px !important;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6) !important;
+  overflow: hidden;
 }
 
-.maplibregl-ctrl-group button {
-  background-color: transparent !important;
+.leaflet-control-zoom.leaflet-bar a {
+  background-color: var(--bg-card) !important;
+  color: var(--text-main) !important;
   border-bottom: 1px solid var(--border-subtle) !important;
 }
 
-.maplibregl-ctrl-group button:last-child {
+.leaflet-control-zoom.leaflet-bar a:last-child {
   border-bottom: none !important;
 }
 
-.maplibregl-ctrl-group button:hover {
+.leaflet-control-zoom.leaflet-bar a:hover {
   background-color: var(--bg-card-hover) !important;
-}
-
-.maplibregl-ctrl-icon {
-  filter: invert(0.92) sepia(0.08) hue-rotate(110deg);
+  color: var(--accent-gold-bright) !important;
 }
 
 /* Custom architectural scrollbars */

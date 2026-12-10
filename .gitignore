@@ -13,3 +13,9 @@ src/data/ovfietsLogs*.json
 src/data/steenwijkerland.db
 src/data/steenwijkerland.db-shm
 src/data/steenwijkerland.db-wal
+src/data/steenwijkerland.db-journal
+src/data/flightHistoryBackup.json
+src/data/flightHistoryBackup.json.tmp
+src/data/*.db
+src/data/*.db-*
+

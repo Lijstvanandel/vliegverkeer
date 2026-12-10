@@ -43,7 +43,9 @@ function resolveServerPort(): number {
 }
 
 const PORT = resolveServerPort();
-const DB_FILE = path.resolve(__dirname, 'src/data/steenwijkerland.db');
+const DB_FILE = process.env.RADAR_DB_PATH
+  ? path.resolve(process.env.RADAR_DB_PATH)
+  : path.resolve(__dirname, 'src/data/steenwijkerland.db');
 const FALLBACK_POLYGON_FILE = path.resolve(__dirname, 'src/data/steenwijkerlandPolygon.json');
 const ADJACENT_POLYGONS_FILE = path.resolve(__dirname, 'src/data/adjacentMunicipalities.json');
 

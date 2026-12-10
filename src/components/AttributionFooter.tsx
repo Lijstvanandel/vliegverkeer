@@ -41,7 +41,7 @@ export const AttributionFooter: React.FC<AttributionFooterProps> = ({
           >
             PDOK / CBS (GM1708)
           </a>{' '}
-          · Kaart © OpenFreeMap &amp; OpenStreetMap-bijdragers
+          · Kaart &amp; luchtfoto © PDOK / Kadaster · Leaflet
         </span>
       </div>
 
